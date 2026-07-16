@@ -147,6 +147,99 @@ function clearResultsFile(): void {
   }
 }
 
+async function sendBridgeCommand(
+  command: string,
+  args: Record<string, any>,
+  timeoutMs: number = 10000
+): Promise<string> {
+  clearResultsFile();
+  writeCommandFile(command, args);
+  return waitForBridgeResult(command, timeoutMs, 100);
+}
+
+function bridgeToolResult(raw: string) {
+  try {
+    const parsed = JSON.parse(raw);
+    const isError = parsed?.status === "error" || Boolean(parsed?.error);
+    return {
+      content: [{ type: "text" as const, text: raw }],
+      ...(isError ? { isError: true } : {})
+    };
+  } catch {
+    return {
+      content: [{ type: "text" as const, text: raw }],
+      isError: true
+    };
+  }
+}
+
+function isPathInsideBridge(candidatePath: string): boolean {
+  const bridgeDir = fs.realpathSync(getAETempDir());
+  let resolvedCandidate: string;
+  try {
+    resolvedCandidate = fs.realpathSync(candidatePath);
+  } catch {
+    return false;
+  }
+  const relative = path.relative(bridgeDir, resolvedCandidate);
+  return relative.length > 0 && !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
+function frameToolResult(raw: string) {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { content: [{ type: "text" as const, text: raw }], isError: true };
+  }
+
+  if (parsed?.status === "error" || parsed?.error) {
+    return bridgeToolResult(raw);
+  }
+
+  const frames = Array.isArray(parsed?.frames) ? parsed.frames.slice(0, 8) : [];
+  const content: Array<
+    | { type: "text"; text: string }
+    | { type: "image"; data: string; mimeType: string }
+  > = [{
+    type: "text",
+    text: `Rendered comp "${parsed?.compName || "Unknown"}" - ${frames.length} frame${frames.length === 1 ? "" : "s"}`
+  }];
+
+  let imageCount = 0;
+  for (const frame of frames) {
+    const framePath = typeof frame?.path === "string" ? frame.path : "";
+    if (!framePath || !isPathInsideBridge(framePath)) {
+      content.push({
+        type: "text",
+        text: `Refused frame path outside the AE bridge directory: ${framePath || "(missing path)"}`
+      });
+      continue;
+    }
+
+    try {
+      const data = fs.readFileSync(framePath).toString("base64");
+      const dimensions = frame?.w && frame?.h ? ` ${frame.w}x${frame.h}` : "";
+      content.push({
+        type: "text",
+        text: `${parsed?.compName || "Composition"} @ t=${frame?.time ?? "?"}s${dimensions}`
+      });
+      content.push({ type: "image", data, mimeType: "image/png" });
+      imageCount++;
+    } catch (error) {
+      content.push({ type: "text", text: `Could not read frame: ${String(error)}` });
+    } finally {
+      try {
+        fs.unlinkSync(framePath);
+      } catch {
+        // The bridge image may already have been removed.
+      }
+    }
+  }
+
+  return { content, ...(imageCount === 0 ? { isError: true } : {}) };
+}
+
 // Add a resource to expose project compositions
 server.resource(
   "compositions",
@@ -197,7 +290,10 @@ server.tool(
       "setCompositionProperties",
       "duplicateLayer",
       "deleteLayer",
-      "setLayerMask"
+      "setLayerMask",
+      "getCompFull",
+      "getLayerFull",
+      "seeFrame"
     ];
     
     if (!allowedScripts.includes(script)) {
@@ -913,6 +1009,87 @@ To apply the "cinematic-look" template:
         }
       ]
     };
+  }
+);
+
+server.tool(
+  "inspect-comp",
+  "Inspect a composition and return its settings plus a summary of every layer.",
+  {
+    compName: z.string().optional().describe("Composition name. Omit to use the active comp."),
+    compIndex: z.number().int().positive().optional().describe("1-based composition index.")
+  },
+  async (parameters) => {
+    try {
+      const result = await sendBridgeCommand("getCompFull", parameters, 10000);
+      return bridgeToolResult(result);
+    } catch (error) {
+      return {
+        content: [{ type: "text" as const, text: `Error inspecting composition: ${String(error)}` }],
+        isError: true
+      };
+    }
+  }
+);
+
+server.tool(
+  "inspect-layer",
+  "Inspect one layer including transforms, expressions, bounded keyframes, effects, masks, markers, source, and text properties.",
+  {
+    compName: z.string().optional().describe("Composition name. Omit to use the active comp."),
+    compIndex: z.number().int().positive().optional().describe("1-based composition index."),
+    layerIndex: z.number().int().positive().optional().describe("1-based layer index."),
+    layerName: z.string().optional().describe("Layer name, used when layerIndex is omitted."),
+    includeKeyframes: z.boolean().optional().default(true),
+    maxKeyframes: z.number().int().min(1).max(200).optional().default(50)
+  },
+  async (parameters) => {
+    try {
+      const result = await sendBridgeCommand("getLayerFull", parameters, 10000);
+      return bridgeToolResult(result);
+    } catch (error) {
+      return {
+        content: [{ type: "text" as const, text: `Error inspecting layer: ${String(error)}` }],
+        isError: true
+      };
+    }
+  }
+);
+
+server.tool(
+  "see-frame",
+  "Render up to eight frames from a composition and return the PNG pixels for visual verification.",
+  {
+    compName: z.string().optional().describe("Composition name. Omit to use the active comp."),
+    compIndex: z.number().int().positive().optional().describe("1-based composition index."),
+    times: z
+      .union([z.number(), z.array(z.number()).min(1).max(8)])
+      .optional()
+      .describe("Time in seconds or up to eight times. Omit to capture the comp's current time."),
+    maxWidth: z
+      .number()
+      .int()
+      .min(0)
+      .max(4096)
+      .optional()
+      .default(960)
+      .describe("Preview width. Use 0 for native resolution.")
+  },
+  async ({ times, ...parameters }) => {
+    try {
+      const normalizedTimes = times === undefined ? undefined : Array.isArray(times) ? times : [times];
+      const result = await sendBridgeCommand(
+        "seeFrame",
+        { ...parameters, ...(normalizedTimes ? { times: normalizedTimes } : {}) },
+        30000
+      );
+      return frameToolResult(result);
+    } catch (error) {
+      return {
+        content: [{ type: "text" as const, text: `Error rendering frame: ${String(error)}` }],
+        isError: true
+      };
+    }
   }
 );
 

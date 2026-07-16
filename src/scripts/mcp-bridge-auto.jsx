@@ -1494,6 +1494,313 @@ function getLayerInfo() {
     return JSON.stringify(result, null, 2);
 }
 
+// Visual inspection helpers adapted from a-y-ibrahim/after-effects-mcp (MIT).
+function _mcpResolveComp(args) {
+    args = args || {};
+    if (args.compName) {
+        for (var i = 1; i <= app.project.numItems; i++) {
+            var namedItem = app.project.item(i);
+            if (namedItem instanceof CompItem && namedItem.name === args.compName) return namedItem;
+        }
+        return null;
+    }
+    if (args.compIndex) {
+        var compNumber = 0;
+        for (var j = 1; j <= app.project.numItems; j++) {
+            var indexedItem = app.project.item(j);
+            if (indexedItem instanceof CompItem) {
+                compNumber++;
+                if (compNumber === args.compIndex) return indexedItem;
+            }
+        }
+        return null;
+    }
+    return app.project.activeItem instanceof CompItem ? app.project.activeItem : null;
+}
+
+function _mcpResolveLayer(comp, args) {
+    if (!comp) return null;
+    args = args || {};
+    if (args.layerIndex && args.layerIndex >= 1 && args.layerIndex <= comp.numLayers) {
+        return comp.layer(args.layerIndex);
+    }
+    if (args.layerIndex) return null;
+    if (args.layerName) {
+        for (var i = 1; i <= comp.numLayers; i++) {
+            if (comp.layer(i).name === args.layerName) return comp.layer(i);
+        }
+        return null;
+    }
+    if (comp.selectedLayers && comp.selectedLayers.length) return comp.selectedLayers[0];
+    return comp.numLayers ? comp.layer(1) : null;
+}
+
+function _mcpLayerType(layer) {
+    if (layer instanceof TextLayer) return "TextLayer";
+    if (layer instanceof ShapeLayer) return "ShapeLayer";
+    if (layer instanceof CameraLayer) return "CameraLayer";
+    if (layer instanceof LightLayer) return "LightLayer";
+    if (layer instanceof AVLayer) return "AVLayer";
+    return "Layer";
+}
+
+function _mcpSafeValue(value) {
+    if (value === null || value === undefined) return null;
+    if (typeof value === "number" || typeof value === "string" || typeof value === "boolean") return value;
+    if (value instanceof Array) {
+        var arr = [];
+        for (var i = 0; i < value.length; i++) arr.push(_mcpSafeValue(value[i]));
+        return arr;
+    }
+    try {
+        if (value.vertices && value.inTangents && value.outTangents) {
+            return {
+                vertices: _mcpSafeValue(value.vertices),
+                inTangents: _mcpSafeValue(value.inTangents),
+                outTangents: _mcpSafeValue(value.outTangents),
+                closed: !!value.closed
+            };
+        }
+    } catch (e) {}
+    try { return value.toString(); } catch (e2) { return "[unavailable]"; }
+}
+
+function _mcpPropertySnapshot(prop, includeKeyframes, maxKeyframes) {
+    var out = { name: prop.name };
+    try { out.matchName = prop.matchName; } catch (e) {}
+    try { out.value = _mcpSafeValue(prop.value); } catch (e) { out.valueError = e.toString(); }
+    try {
+        if (prop.canSetExpression) {
+            out.expressionEnabled = !!prop.expressionEnabled;
+            if (prop.expressionEnabled) out.expression = prop.expression;
+        }
+    } catch (e) {}
+    try {
+        out.numKeys = prop.numKeys || 0;
+        if (includeKeyframes && out.numKeys > 0) {
+            out.keyframes = [];
+            var limit = Math.min(out.numKeys, maxKeyframes);
+            for (var k = 1; k <= limit; k++) {
+                var key = { index: k, time: prop.keyTime(k), value: _mcpSafeValue(prop.keyValue(k)) };
+                try { key.inInterpolationType = prop.keyInInterpolationType(k).toString(); } catch (e) {}
+                try { key.outInterpolationType = prop.keyOutInterpolationType(k).toString(); } catch (e) {}
+                out.keyframes.push(key);
+            }
+            out.keyframesTruncated = out.numKeys > limit;
+        }
+    } catch (e) {}
+    return out;
+}
+
+function _mcpGroupSnapshot(group, includeKeyframes, maxKeyframes, depth, state) {
+    var out = [];
+    if (!group || depth < 0) return out;
+    for (var i = 1; i <= group.numProperties && state.count < state.max; i++) {
+        var prop = group.property(i);
+        state.count++;
+        var item = { name: prop.name };
+        try { item.matchName = prop.matchName; } catch (e) {}
+        if (prop.numProperties && depth > 0) {
+            item.properties = _mcpGroupSnapshot(prop, includeKeyframes, maxKeyframes, depth - 1, state);
+        } else {
+            item = _mcpPropertySnapshot(prop, includeKeyframes, maxKeyframes);
+        }
+        out.push(item);
+    }
+    return out;
+}
+
+function getCompFull(args) {
+    try {
+        var comp = _mcpResolveComp(args);
+        if (!comp) return JSON.stringify({ status: "error", error: "Composition not found. Open a comp or provide compName/compIndex." });
+        var compInfo = {
+            id: comp.id,
+            name: comp.name,
+            width: comp.width,
+            height: comp.height,
+            pixelAspect: comp.pixelAspect,
+            duration: comp.duration,
+            frameRate: comp.frameRate,
+            time: comp.time,
+            workAreaStart: comp.workAreaStart,
+            workAreaDuration: comp.workAreaDuration,
+            numLayers: comp.numLayers,
+            bgColor: comp.bgColor
+        };
+        var layers = [];
+        for (var i = 1; i <= comp.numLayers; i++) {
+            var layer = comp.layer(i);
+            var info = {
+                index: layer.index,
+                name: layer.name,
+                type: _mcpLayerType(layer),
+                enabled: layer.enabled,
+                locked: layer.locked,
+                shy: layer.shy,
+                solo: layer.solo,
+                inPoint: layer.inPoint,
+                outPoint: layer.outPoint,
+                startTime: layer.startTime,
+                parentIndex: layer.parent ? layer.parent.index : null,
+                parentName: layer.parent ? layer.parent.name : null
+            };
+            try { info.id = layer.id; } catch (e) {}
+            try { info.threeDLayer = layer.threeDLayer; } catch (e) {}
+            try { info.adjustmentLayer = layer.adjustmentLayer; } catch (e) {}
+            try { info.nullLayer = layer.nullLayer; } catch (e) {}
+            try { info.label = layer.label; } catch (e) {}
+            try {
+                var effects = layer.property("ADBE Effect Parade");
+                info.numEffects = effects ? effects.numProperties : 0;
+            } catch (e) { info.numEffects = 0; }
+            try {
+                var masks = layer.property("ADBE Mask Parade");
+                info.numMasks = masks ? masks.numProperties : 0;
+            } catch (e) { info.numMasks = 0; }
+            try { info.hasAudio = layer instanceof AVLayer ? layer.hasAudio : false; } catch (e) {}
+            layers.push(info);
+        }
+        return JSON.stringify({ status: "success", comp: compInfo, layers: layers }, null, 2);
+    } catch (error) {
+        return JSON.stringify({ status: "error", error: error.toString(), line: error.line || null }, null, 2);
+    }
+}
+
+function getLayerFull(args) {
+    try {
+        args = args || {};
+        var comp = _mcpResolveComp(args);
+        if (!comp) return JSON.stringify({ status: "error", error: "Composition not found. Open a comp or provide compName/compIndex." });
+        var layer = _mcpResolveLayer(comp, args);
+        if (!layer) return JSON.stringify({ status: "error", error: "Layer not found. Provide layerIndex/layerName or select a layer." });
+        var includeKeyframes = args.includeKeyframes !== false;
+        var maxKeyframes = Math.max(1, Math.min(200, args.maxKeyframes || 50));
+        var result = {
+            status: "success",
+            comp: { id: comp.id, name: comp.name },
+            layer: {
+                index: layer.index,
+                name: layer.name,
+                type: _mcpLayerType(layer),
+                enabled: layer.enabled,
+                locked: layer.locked,
+                shy: layer.shy,
+                solo: layer.solo,
+                inPoint: layer.inPoint,
+                outPoint: layer.outPoint,
+                startTime: layer.startTime,
+                parentIndex: layer.parent ? layer.parent.index : null,
+                parentName: layer.parent ? layer.parent.name : null
+            }
+        };
+        try { result.layer.id = layer.id; } catch (e) {}
+        try { result.layer.threeDLayer = layer.threeDLayer; } catch (e) {}
+        try { result.layer.adjustmentLayer = layer.adjustmentLayer; } catch (e) {}
+        try { result.layer.nullLayer = layer.nullLayer; } catch (e) {}
+        try {
+            var transform = layer.property("ADBE Transform Group");
+            result.layer.transform = _mcpGroupSnapshot(transform, includeKeyframes, maxKeyframes, 2, { count: 0, max: 100 });
+        } catch (e) { result.layer.transformError = e.toString(); }
+        try {
+            var effects = layer.property("ADBE Effect Parade");
+            result.layer.effects = _mcpGroupSnapshot(effects, includeKeyframes, maxKeyframes, 4, { count: 0, max: 250 });
+        } catch (e) { result.layer.effectsError = e.toString(); }
+        try {
+            var masks = layer.property("ADBE Mask Parade");
+            result.layer.masks = _mcpGroupSnapshot(masks, includeKeyframes, maxKeyframes, 3, { count: 0, max: 150 });
+        } catch (e) { result.layer.masksError = e.toString(); }
+        try {
+            var marker = layer.property("ADBE Marker");
+            result.layer.markers = _mcpPropertySnapshot(marker, true, maxKeyframes);
+        } catch (e) {}
+        try {
+            if (layer.source) {
+                result.layer.source = {
+                    id: layer.source.id,
+                    name: layer.source.name,
+                    width: layer.source.width,
+                    height: layer.source.height,
+                    duration: layer.source.duration
+                };
+                try { result.layer.source.file = layer.source.file ? layer.source.file.fsName : null; } catch (e) {}
+            }
+        } catch (e) {}
+        try {
+            if (layer instanceof TextLayer) {
+                var textDocument = layer.property("ADBE Text Properties").property("ADBE Text Document").value;
+                result.layer.text = {
+                    text: textDocument.text,
+                    font: textDocument.font,
+                    fontSize: textDocument.fontSize,
+                    fillColor: _mcpSafeValue(textDocument.fillColor),
+                    applyFill: textDocument.applyFill
+                };
+            }
+        } catch (e) { result.layer.textError = e.toString(); }
+        return JSON.stringify(result, null, 2);
+    } catch (error) {
+        return JSON.stringify({ status: "error", error: error.toString(), line: error.line || null }, null, 2);
+    }
+}
+
+var _mcpSeeFrameSequence = 0;
+function seeFrame(args) {
+    var tempComp = null;
+    try {
+        args = args || {};
+        var comp = _mcpResolveComp(args);
+        if (!comp) return JSON.stringify({ status: "error", error: "Composition not found. Open a comp or provide compName/compIndex." });
+        var times = args.times instanceof Array ? args.times : [];
+        if (!times.length) times = [comp.time];
+        if (times.length > 8) times = times.slice(0, 8);
+        var maxWidth = typeof args.maxWidth === "number" ? args.maxWidth : 960;
+        var target = comp;
+        if (maxWidth > 0 && maxWidth < comp.width) {
+            var targetWidth = Math.max(2, Math.round(maxWidth / 2) * 2);
+            var targetHeight = Math.max(2, Math.round((comp.height * targetWidth / comp.width) / 2) * 2);
+            tempComp = app.project.items.addComp(
+                "__mcp_tmp__seeframe",
+                targetWidth,
+                targetHeight,
+                1,
+                comp.duration,
+                comp.frameRate
+            );
+            var nested = tempComp.layers.add(comp);
+            var scale = targetWidth / comp.width * 100;
+            nested.property("ADBE Transform Group").property("ADBE Scale").setValue([scale, scale]);
+            nested.property("ADBE Transform Group").property("ADBE Position").setValue([targetWidth / 2, targetHeight / 2]);
+            target = tempComp;
+        }
+        var frameDuration = comp.frameDuration || (1 / comp.frameRate);
+        var maxTime = Math.max(0, comp.duration - frameDuration);
+        var bridgeFolder = new Folder(Folder.myDocuments.fsName + "/ae-mcp-bridge");
+        if (!bridgeFolder.exists) bridgeFolder.create();
+        var frames = [];
+        for (var i = 0; i < times.length; i++) {
+            var requested = Number(times[i]);
+            if (isNaN(requested)) continue;
+            var captureTime = Math.max(0, Math.min(maxTime, requested));
+            captureTime = Math.round(captureTime / frameDuration) * frameDuration;
+            _mcpSeeFrameSequence++;
+            var framePath = bridgeFolder.fsName + "/__mcp_seeframe_" + new Date().getTime() + "_" + _mcpSeeFrameSequence + "_" + i + ".png";
+            var outputFile = new File(framePath);
+            if (outputFile.exists) outputFile.remove();
+            target.saveFrameToPng(captureTime, outputFile);
+            if (!outputFile.exists) throw new Error("After Effects did not create frame PNG: " + framePath);
+            frames.push({ time: captureTime, path: outputFile.fsName, w: target.width, h: target.height });
+        }
+        return JSON.stringify({ status: "success", compName: comp.name, frames: frames }, null, 2);
+    } catch (error) {
+        return JSON.stringify({ status: "error", error: error.toString(), line: error.line || null }, null, 2);
+    } finally {
+        if (tempComp) {
+            try { tempComp.remove(); } catch (cleanupError) {}
+        }
+    }
+}
+
 // Execute command
 function executeCommand(command, args) {
     var result = "";
@@ -1514,6 +1821,15 @@ function executeCommand(command, args) {
                 break;
             case "getLayerInfo":
                 result = getLayerInfo();
+                break;
+            case "getCompFull":
+                result = getCompFull(args);
+                break;
+            case "getLayerFull":
+                result = getLayerFull(args);
+                break;
+            case "seeFrame":
+                result = seeFrame(args);
                 break;
             case "createComposition":
                 logToPanel("Calling createComposition function...");
@@ -1770,4 +2086,3 @@ startCommandChecker();
 // Show the panel
 panel.center();
 panel.show();
-

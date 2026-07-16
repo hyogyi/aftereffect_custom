@@ -1,15 +1,26 @@
 # 🎬 After Effects MCP Server
 
-![Node.js](https://img.shields.io/badge/node-%3E=14.x-brightgreen.svg)
+![Node.js](https://img.shields.io/badge/node-%3E=18.x-brightgreen.svg)
 ![Build](https://img.shields.io/badge/build-passing-success)
-![License](https://img.shields.io/github/license/Dakkshin/after-effects-mcp)
+![License](https://img.shields.io/github/license/hyogyi/aftereffect_custom)
 ![Platform](https://img.shields.io/badge/platform-after%20effects-blue)
 
 ✨ A Model Context Protocol (MCP) server for Adobe After Effects that enables AI assistants and other applications to control After Effects through a standardized protocol.
 
-<a href="https://glama.ai/mcp/servers/@Dakkshin/after-effects-mcp">
-  <img width="380" height="200" src="https://glama.ai/mcp/servers/@Dakkshin/after-effects-mcp/badge" alt="mcp-after-effects MCP server" />
-</a>
+> **Custom fork:** This repository is based on
+> [Dakkshin/after-effects-mcp](https://github.com/Dakkshin/after-effects-mcp)
+> and adds visual frame feedback plus deep composition/layer inspection.
+
+## 커스텀 버전 핵심 기능
+
+- `see-frame`: 컴포지션의 현재 또는 지정 시점 프레임을 PNG 이미지로 반환
+- `inspect-comp`: 컴포지션 설정과 전체 레이어 구조를 JSON으로 검사
+- `inspect-layer`: Transform, 키프레임, 표현식, 효과, 마스크, 마커, 소스 및 텍스트 속성을 정밀 검사
+- 한 번에 최대 8프레임, 기본 미리보기 폭 960px, 원본 해상도 선택 가능
+- 브리지 폴더 밖의 이미지 경로를 거부하고 응답 후 임시 PNG 자동 삭제
+- 명시한 컴포지션·레이어를 찾지 못하면 다른 활성 항목으로 대체하지 않고 오류 반환
+
+전체 설치·설정·검증·업데이트·롤백 방법은 [한국어 설치 가이드](INSTALL_KO.md)를 참고하세요.
 
 ## Table of Contents
 - [Features](#features)
@@ -62,15 +73,15 @@
 
 ### 🛠 Prerequisites
 - Adobe After Effects (2022 or later)
-- Node.js (v14 or later)
+- Node.js (v18 or later)
 - npm or yarn package manager
 
 ### 📥 Installation
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/Dakkshin/after-effects-mcp.git
-   cd after-effects-mcp
+   git clone https://github.com/hyogyi/aftereffect_custom.git
+   cd aftereffect_custom
    ```
 
 2. **Install dependencies**
@@ -105,7 +116,7 @@ The repository includes a `.mcp.json` file for easy configuration. Copy or refer
   "mcpServers": {
     "AfterEffectsMCP": {
       "command": "node",
-      "args": ["PATH/TO/after-effects-mcp/build/index.js"]
+      "args": ["/ABSOLUTE/PATH/TO/aftereffect_custom/build/index.js"]
     }
   }
 }
@@ -119,7 +130,7 @@ Go to your client (e.g., Claude or Cursor) and update your config file:
   "mcpServers": {
     "AfterEffectsMCP": {
       "command": "node",
-      "args": ["C:\\Users\\Dakkshin\\after-effects-mcp\\build\\index.js"]
+      "args": ["C:\\ABSOLUTE\\PATH\\TO\\aftereffect_custom\\build\\index.js"]
     }
   }
 }
@@ -205,6 +216,9 @@ You can animate layers with:
 | `run-script`                | Run a JS script inside AE              |
 | `get-results`               | Get script results                     |
 | `get-help`                  | Help for available commands            |
+| `see-frame`                 | Render up to eight frames and return PNG images for visual verification |
+| `inspect-comp`              | Inspect composition settings and summarize every layer |
+| `inspect-layer`             | Inspect transforms, keyframes, expressions, effects, masks, markers, source, and text |
 | `setLayerKeyframe`          | Add keyframe to layer property         |
 | `setLayerExpression`        | Add/remove expressions from properties|
 | `setLayerProperties`        | Set layer properties (position, scale, rotation, opacity, blendMode, threeDLayer, trackMatteType, enabled, etc.) |
@@ -223,6 +237,7 @@ You can animate layers with:
 - `src/index.ts`: MCP server implementation
 - `src/scripts/mcp-bridge-auto.jsx`: Main After Effects panel script
 - `install-bridge.js`: Script to install the panel in After Effects
+- `THIRD_PARTY_NOTICES.md`: Attribution for selectively adapted MIT-licensed visual inspection code
 
 ### 📦 Building the Project
 
