@@ -79,16 +79,23 @@ async function waitForBridgeResult(expectedCommand?: string, timeoutMs: number =
   const start = Date.now();
   const resultPath = path.join(getAETempDir(), 'ae_mcp_result.json');
   let lastSize = -1;
+  let lastModified = -1;
 
   while (Date.now() - start < timeoutMs) {
     if (fs.existsSync(resultPath)) {
       try {
+        const stats = fs.statSync(resultPath);
         const content = fs.readFileSync(resultPath, 'utf8');
-        if (content && content.length > 0 && content.length !== lastSize) {
+        if (content && content.length > 0 && (content.length !== lastSize || stats.mtimeMs !== lastModified)) {
           lastSize = content.length;
+          lastModified = stats.mtimeMs;
           try {
             const parsed = JSON.parse(content);
-            if (!expectedCommand || parsed._commandExecuted === expectedCommand) {
+            const hasExpectedCommand = !expectedCommand ||
+              parsed._commandExecuted === expectedCommand ||
+              parsed.command === expectedCommand;
+            const isFreshResult = stats.mtimeMs >= start - 1000 && parsed.status !== "waiting";
+            if (hasExpectedCommand || isFreshResult) {
               return content;
             }
           } catch {
